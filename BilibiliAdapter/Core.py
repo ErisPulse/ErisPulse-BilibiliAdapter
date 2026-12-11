@@ -1,5 +1,6 @@
 import asyncio
 import json
+import random
 import re
 import time as _time
 import uuid
@@ -15,7 +16,7 @@ try:
 except ImportError:  # pragma: no cover
     spawn_background = None
 
-__version__ = "0.3.2"
+__version__ = "0.3.3"
 
 MIN_FRAMEWORK_VERSION = (2, 7, 1)
 
@@ -291,9 +292,23 @@ class BilibiliAdapter(BaseAdapter):
     ConfigClass = BilibiliGlobalConfig
     AccountConfigClass = BilibiliAccountConfig
 
+    # ---- 私信会话重连行为参数（_run_account / _reconnect_delay 使用）----
+    # 退避序列 base*2^(n-1)（含 ±JITTER 比例抖动），封顶 MAX_DELAY；
+    # 连续失败达 MAX_FAILURES 后每次等待 COOLDOWN 秒再试探，不永久停止
+    RECONNECT_BASE_DELAY = 1.0
+    RECONNECT_MAX_DELAY = 60.0
+    RECONNECT_JITTER = 0.2
+    RECONNECT_MAX_FAILURES = 8
+    RECONNECT_COOLDOWN = 300.0
+    # 会话存活 ≥ RECONNECT_STABLE_SECS 秒视为稳定，断开后退避计数清零
+    RECONNECT_STABLE_SECS = 60.0
+    # 重连前关闭旧会话的等待上限
+    SESSION_CLOSE_TIMEOUT = 5.0
+
     def __init__(self, sdk_ref=None):
         super().__init__(sdk_ref)
         _check_framework_version()
+        self._running = False
         self._runtimes: Dict[str, _AccountRuntime] = {}
         self._sessions: Dict[str, Any] = {}
         self._credentials: Dict[str, Credential] = {}
@@ -329,6 +344,7 @@ class BilibiliAdapter(BaseAdapter):
     # ==================== 生命周期 ====================
 
     async def start(self):
+        self._running = True
         # 扫码端点随 start 无条件注册（reload 后路由会被框架清理，必须重注册）
         try:
             self._ensure_qr_routes()
@@ -371,30 +387,82 @@ class BilibiliAdapter(BaseAdapter):
         self._ensure_qr_routes()
         self._setup_dashboard_section()
 
+    def _reconnect_delay(self, failures: int) -> float:
+        """
+        计算第 failures 次连续失败后的重连等待秒数
+
+        退避序列为 RECONNECT_BASE_DELAY * 2^(failures-1)，封顶
+        RECONNECT_MAX_DELAY，叠加 ±RECONNECT_JITTER 比例抖动；
+        failures >= RECONNECT_MAX_FAILURES 时固定返回
+        RECONNECT_COOLDOWN（冷却后继续试探，不永久停止）。
+
+        :param failures: int 连续失败次数（>= 1）
+        :return: float 等待秒数
+        """
+        if failures >= self.RECONNECT_MAX_FAILURES:
+            return self.RECONNECT_COOLDOWN
+        base = min(
+            self.RECONNECT_BASE_DELAY * (2 ** (failures - 1)),
+            self.RECONNECT_MAX_DELAY,
+        )
+        return base * (1.0 + random.uniform(-self.RECONNECT_JITTER, self.RECONNECT_JITTER))
+
     async def _run_account(self, rt: "_AccountRuntime"):
-        """事件驱动接收：Session(credential) + on(TEXT/PICTURE/WITHDRAW) + run()"""
-        session = bili_session.Session(rt.credential)
-        self._sessions[rt.name] = session
+        """
+        事件驱动接收：Session(credential) + on(TEXT/PICTURE/WITHDRAW) + run()
 
-        @session.on(bili_session.EventType.TEXT)
-        async def _on_text(event):
-            await self._emit_private_message(rt, event)
+        run() 返回或异常退出后自动重建会话重连：等待为指数退避+抖动+上限，
+        连续失败达上限后进入冷却再试探；重连前显式关闭旧会话；会话存活超过
+        RECONNECT_STABLE_SECS 视为稳定，断开后退避计数清零。
+        _running 为 False 或任务取消时退出，不再重连。
 
-        @session.on(bili_session.EventType.PICTURE)
-        async def _on_picture(event):
-            await self._emit_private_message(rt, event)
+        :param rt: _AccountRuntime 账户运行时状态
+        :return: [None] 无返回值
+        """
+        failures = 0
+        restart = False
+        while self._running:
+            session = bili_session.Session(rt.credential)
+            self._sessions[rt.name] = session
 
-        @session.on(bili_session.EventType.WITHDRAW)
-        async def _on_withdraw(event):
-            data = getattr(event, "data", {}) or {}
-            self.logger.debug(f"账户 {rt.name} 对方撤回了消息: {data}")
+            @session.on(bili_session.EventType.TEXT)
+            async def _on_text(event):
+                await self._emit_private_message(rt, event)
 
-        try:
-            await session.run(exclude_self=True)
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            self.logger.error(f"账户 {rt.name} 私信会话异常退出: {e}")
+            @session.on(bili_session.EventType.PICTURE)
+            async def _on_picture(event):
+                await self._emit_private_message(rt, event)
+
+            @session.on(bili_session.EventType.WITHDRAW)
+            async def _on_withdraw(event):
+                data = getattr(event, "data", {}) or {}
+                self.logger.debug(f"账户 {rt.name} 对方撤回了消息: {data}")
+
+            if restart:
+                await self.emit_meta("connect", rt.bot_id, user_name=rt.user_name)
+            started_at = _time.monotonic()
+            try:
+                await session.run(exclude_self=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self.logger.error(f"账户 {rt.name} 私信会话异常退出: {e}")
+            if not self._running:
+                return
+            await self.emit_meta("disconnect", rt.bot_id)
+            try:
+                await asyncio.wait_for(session.close(), timeout=self.SESSION_CLOSE_TIMEOUT)
+            except Exception:
+                pass
+            if _time.monotonic() - started_at >= self.RECONNECT_STABLE_SECS:
+                failures = 0
+            failures += 1
+            delay = self._reconnect_delay(failures)
+            self.logger.info(
+                f"账户 {rt.name} {delay:.1f}秒后重连私信会话（连续失败 {failures} 次）..."
+            )
+            await asyncio.sleep(delay)
+            restart = True
 
     async def _emit_private_message(self, rt: "_AccountRuntime", event):
         try:
@@ -520,6 +588,7 @@ class BilibiliAdapter(BaseAdapter):
         return self.make_error(retcode=10002, message=f"不支持的动作: {endpoint}")
 
     async def shutdown(self):
+        self._running = False
         for session in self._sessions.values():
             try:
                 await session.close()
