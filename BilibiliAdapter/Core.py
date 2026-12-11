@@ -15,7 +15,7 @@ try:
 except ImportError:  # pragma: no cover
     spawn_background = None
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 
 MIN_FRAMEWORK_VERSION = (2, 7, 1)
 
@@ -264,6 +264,15 @@ BilibiliAccountConfig._schema_meta = {
 }
 
 
+@dataclass
+class BilibiliGlobalConfig(BaseConfig):
+    """Bilibili 全局配置
+
+    本适配器无全局配置项：全部行为由 accounts 下各账户配置决定。
+    保留空声明以固定配置形态，后续新增全局项直接在此追加字段。
+    """
+
+
 class BilibiliAdapter(BaseAdapter):
     """
     Bilibili 私信适配器
@@ -279,7 +288,7 @@ class BilibiliAdapter(BaseAdapter):
     """
 
     _platform = "bilibili"
-    ConfigClass = None
+    ConfigClass = BilibiliGlobalConfig
     AccountConfigClass = BilibiliAccountConfig
 
     def __init__(self, sdk_ref=None):
