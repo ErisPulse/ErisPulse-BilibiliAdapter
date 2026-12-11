@@ -18,7 +18,7 @@ except ImportError:  # pragma: no cover
 
 __version__ = "0.3.4"
 
-MIN_FRAMEWORK_VERSION = (2, 7, 1)
+MIN_FRAMEWORK_VERSION = (2, 11, 1)
 
 
 def _parse_version(version_str: str):
@@ -287,6 +287,8 @@ class BilibiliAdapter(BaseAdapter):
     4. 风控提醒：非官方接口，请控制发送频率，避免账号风控
     {!--< /tips >!--}
     """
+
+    min_sdk_version = "2.11.1"
 
     _platform = "bilibili"
     ConfigClass = BilibiliGlobalConfig
