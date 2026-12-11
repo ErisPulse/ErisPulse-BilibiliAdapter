@@ -16,7 +16,7 @@ try:
 except ImportError:  # pragma: no cover
     spawn_background = None
 
-__version__ = "0.3.3"
+__version__ = "0.3.4"
 
 MIN_FRAMEWORK_VERSION = (2, 7, 1)
 
@@ -452,8 +452,9 @@ class BilibiliAdapter(BaseAdapter):
             await self.emit_meta("disconnect", rt.bot_id)
             try:
                 await asyncio.wait_for(session.close(), timeout=self.SESSION_CLOSE_TIMEOUT)
-            except Exception:
-                pass
+            except Exception as e:
+                # best-effort：旧会话可能已被对端断开，close 失败/超时不阻断重连
+                self.logger.debug(f"账户 {rt.name} 重连前关闭旧私信会话失败: {e}")
             if _time.monotonic() - started_at >= self.RECONNECT_STABLE_SECS:
                 failures = 0
             failures += 1
@@ -589,11 +590,12 @@ class BilibiliAdapter(BaseAdapter):
 
     async def shutdown(self):
         self._running = False
-        for session in self._sessions.values():
+        for name, session in self._sessions.items():
             try:
                 await session.close()
-            except Exception:
-                pass
+            except Exception as e:
+                # best-effort：会话可能已断开，close 失败不阻断其余账户清理
+                self.logger.debug(f"账户 {name} 关闭私信会话失败: {e}")
         self._sessions.clear()
         for task in self._account_tasks.values():
             task.cancel()
@@ -604,12 +606,14 @@ class BilibiliAdapter(BaseAdapter):
             if rt.bot_id:
                 try:
                     await self.emit_meta("disconnect", rt.bot_id)
-                except Exception:
-                    pass
+                except Exception as e:
+                    # best-effort：disconnect 元事件发射失败不阻断清理
+                    self.logger.debug(f"账户 {rt.name} 关闭时发射 disconnect 元事件失败: {e}")
         try:
             sdk.Dashboard.unregister_section("bilibili-qr")
-        except Exception:
-            pass
+        except Exception as e:
+            # best-effort：Dashboard 未加载或扩展区已注销时跳过
+            self.logger.debug(f"注销面板扫码扩展区失败: {e}")
         self.logger.info("Bilibili 适配器已关闭")
 
     # ==================== 发送 ====================
@@ -886,14 +890,16 @@ class BilibiliAdapter(BaseAdapter):
             _register()
             try:
                 sdk.lifecycle.unregister("core.init.complete", _on_init_complete)
-            except Exception:
-                pass
+            except Exception as e:
+                # best-effort：钩子可能已被框架移除
+                self.logger.debug(f"注销 core.init.complete 钩子失败: {e}")
 
         try:
             sdk.lifecycle.register("module.load", _on_module_load)
             sdk.lifecycle.register("core.init.complete", _on_init_complete)
-        except Exception:
-            pass
+        except Exception as e:
+            # 旧框架无 lifecycle API：扫码扩展区仅本次注册结果生效，不自动补注册
+            self.logger.debug(f"注册 Dashboard 补注册钩子失败（框架无 lifecycle API 时跳过）: {e}")
 
     def _ensure_qr_routes(self):
         """扫码端点注册（幂等：先注销再注册，防配置热重载后路由被清而标志残留）"""
@@ -902,8 +908,9 @@ class BilibiliAdapter(BaseAdapter):
         try:
             router.unregister_http_route("bilibili", "/qr/start")
             router.unregister_http_route("bilibili", "/qr/poll")
-        except Exception:
-            pass
+        except Exception as e:
+            # 幂等预注销：路由不存在或旧框架无注销 API 时跳过
+            self.logger.debug(f"预注销扫码路由失败（路由不存在时属正常）: {e}")
         self._qr_sessions: Dict[str, Any] = {}
 
         async def _qr_start(request):
@@ -964,8 +971,9 @@ class BilibiliAdapter(BaseAdapter):
             body = {}
             try:
                 body = await request.json()
-            except Exception:
-                pass
+            except Exception as e:
+                # 请求体非 JSON 时按空体处理，下方凭据校验返回 403
+                self.logger.debug(f"扫码轮询请求体非 JSON: {e}")
             qrcode_key = str(body.get("task_id") or "")
             token = str(body.get("poll_token") or "")
             entry = self._qr_sessions.get(qrcode_key)

@@ -16,9 +16,11 @@ User-Agent 与 Referer。
 """
 import asyncio
 
-from ErisPulse.Core import client
+from ErisPulse.Core import client, logger as _core_logger
 
 __all__ = ["QrLoginSession", "QrStatus", "PASSPORT_UA"]
+
+_logger = _core_logger.get_child("BilibiliQrConnect", relative=False)
 
 PASSPORT_HOST = "passport.bilibili.com"
 GENERATE_URL = f"https://{PASSPORT_HOST}/x/passport-login/web/qrcode/generate"
@@ -105,14 +107,22 @@ class QrLoginSession:
 
 
 async def _json_or_raise(resp, action: str) -> dict:
+    """读取响应 JSON，非 JSON 时抛 QrLoginError（附响应文本前 150 字符）。
+
+    :param resp: HTTP 响应对象（提供 json()/text() 协程）
+    :param action: 动作名（用于错误信息上下文）
+    :return: 解析后的 dict
+    :raises QrLoginError: 响应体不是合法 JSON
+    """
     try:
         return await resp.json()
     except Exception:
         text = ""
         try:
             text = (await resp.text())[:150]
-        except Exception:
-            pass
+        except Exception as e:
+            # best-effort：响应体可能已被消费或连接中断；响应文本可能含凭据，不写入日志
+            _logger.debug(f"{action}响应文本读取失败，错误详情省略文本: {e}")
         raise QrLoginError(f"{action}响应非 JSON: {text}")
 
 
