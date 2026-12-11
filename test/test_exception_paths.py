@@ -4,10 +4,9 @@ import asyncio
 import logging
 import types
 
-import pytest
-
 import BilibiliAdapter.Core as core
 import BilibiliAdapter.QrConnect as qr
+import pytest
 from BilibiliAdapter.Core import BilibiliAdapter, _AccountRuntime
 from BilibiliAdapter.QrConnect import QrLoginError, _json_or_raise
 
@@ -137,9 +136,8 @@ async def test_qr_bad_response_raises_with_trace(monkeypatch, caplog):
         async def text(self):
             raise OSError("stub body consumed")
 
-    with caplog.at_level(logging.DEBUG):
-        with pytest.raises(QrLoginError):
-            await _json_or_raise(BadResp(), "扫码轮询")
+    with caplog.at_level(logging.DEBUG), pytest.raises(QrLoginError):
+        await _json_or_raise(BadResp(), "扫码轮询")
 
     assert any(r.levelno == logging.DEBUG and "响应文本读取失败" in r.message for r in caplog.records)
 
