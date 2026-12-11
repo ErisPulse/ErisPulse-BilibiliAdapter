@@ -5,7 +5,7 @@ import re
 import time as _time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 from urllib.parse import unquote
 
 from ErisPulse import sdk
@@ -56,8 +56,8 @@ def _check_framework_version() -> bool:
         return True
 
 
-from bilibili_api import session as bili_session
-from bilibili_api.utils.network import Credential
+from bilibili_api import session as bili_session  # noqa: E402
+from bilibili_api.utils.network import Credential  # noqa: E402
 
 _EM_TAG_RE = re.compile(r"<[^>]+>")
 
@@ -960,7 +960,7 @@ class BilibiliAdapter(BaseAdapter):
                     "success": True,
                     "task_id": qrcode_key,
                     "poll_token": poll_token,
-                    "qr_img": f"data:image/svg+xml;base64,"
+                    "qr_img": "data:image/svg+xml;base64,"
                     + __import__("base64").b64encode(svg.encode()).decode(),
                 }
             )
@@ -1038,12 +1038,6 @@ class BilibiliAdapter(BaseAdapter):
                         {"success": False, "error": "扫码成功但凭据提取为空，请重试或使用 Cookie 模式"}, status_code=500
                     )
                 from ErisPulse.Core import config as _cfg
-                from bilibili_api.utils.network import Credential
-
-                credential = Credential(
-                    sessdata=sessdata, bili_jct=bili_jct, dedeuserid=dedeuserid or None,
-                    ac_time_value=str(data.get("refresh_token") or "") or None,
-                )
                 key = "BilibiliAdapter.accounts"
                 accounts = _cfg.getConfig(key) or {}
                 if not isinstance(accounts, dict):
