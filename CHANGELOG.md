@@ -4,6 +4,12 @@
 
 ---
 
+## [0.3.6] - 2026-12-12
+
+### 修复
+
+- 自声明 `APScheduler>=3.10,<4` 依赖：`bilibili_api.session` 导入期使用 `apscheduler.schedulers.asyncio`，SDK 2.13 起不再传递安装 apscheduler；预发布解析下未加约束会落入 4.x 预发布（无 `schedulers` 包）导致适配器加载失败。
+
 ## [0.3.5] - 2026-12-11
 
 ### 新增
