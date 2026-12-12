@@ -1,3 +1,5 @@
+[English](platform-features.en.md) | [简体中文](platform-features.md) | [繁體中文](platform-features.zh-TW.md) | [日本語](platform-features.ja.md) | [Русский](platform-features.ru.md)
+
 # Bilibili 平台特性文档
 
 BilibiliAdapter 是基于 bilibili-api-python 的 B 站私信适配器，支持 Cookie / 扫码双登录与事件驱动的私信收发。
